@@ -884,14 +884,36 @@ class ConfigFile(unittest.TestCase):
 
     def test_required_keys(self):
         self.refused("", '"ships" must be')
-        self.refused('[ships.zod]\npier = { path = "p", port = 1 }\n', "is missing http")
-        self.refused('[ships.zod]\nhttp = "http://l"\n', "is missing pier")
         self.refused('[ships.zod]\nhttp = "http://l"\npier = { port = 1 }\n', "pier is missing path")
         self.refused('[ships.zod]\nhttp = "http://l"\npier = { path = "p" }\n', "pier is missing port")
         self.refused(self.GOOD + "[hosts.b]\nroot = '/r'\n", "is missing ssh")
         self.refused(self.GOOD + "[hosts.b]\nssh = 'a@b'\n", "is missing root")
         self.refused(self.GOOD + "[[desks]]\nname = 'house'\n", "is missing src")
         self.refused(self.GOOD + "[[desks]]\nsrc = 'desk'\n", "is missing name")
+
+    def test_pierless(self):
+        # a ship admiral doesn't run: just its keys, and maybe its http origin
+        ship = self.load('[ships.zod]\nmnemonic = "ask rain moral onion maximum soldier"\n').ships[0]
+        self.assertEqual((ship.pier, ship.http, ship.mnemonic),
+                         (None, None, "ask rain moral onion maximum soldier"))
+        ship = self.load('[ships.zod]\nhttp = "https://example.com"\ncode = "ralnyt-botwyc-batnyt-dozzod"\n').ships[0]
+        self.assertEqual((ship.pier, ship.http), (None, "https://example.com"))
+        self.assertEqual(self.load('[ships.zod]\npier = { path = "p", port = 1 }\n').ships[0].http, None)
+        self.refused('[ships.zod]\nlatency = { ms = 100, port = 2 }\n', "latency needs a pier")
+        # the desk-mount checks skip it, alongside a ship that has a pier
+        cfg = self.load(self.GOOD + '[ships.nec]\nhttp = "http://n"\n[[desks]]\nname = "house"\nsrc = "desk"\n')
+        self.assertEqual([s.name for s, _, _ in A._local_mounts(cfg.desks[0], cfg)], ["zod"])
+
+    def test_pierless_backstops(self):
+        ship = A.Ship("zod", None, mnemonic="a b")
+        with self.assertRaises(A.NoPierError):
+            A.pier_dir(ship, A.LOCAL)
+        with self.assertRaises(A.NoPierError):
+            A.fetch_code(ship, A.Config([ship], [], {}))
+        self.assertEqual(A.fetch_code(A.Ship("zod", None, code="c"), A.Config([], [], {})), "c")
+        self.assertIsNone(A.web_reachable(ship))
+        st = A.probe_ship(ship, A.Config([ship], [], {}), A.LOCAL)
+        self.assertEqual((st.verdict, st.daemon, st.http), ("no http", False, None))
 
     def test_unknown_keys(self):
         self.refused(self.GOOD + "colour = 1\n", "unknown key(s) colour")
@@ -1412,6 +1434,22 @@ class ExitCodes(unittest.TestCase):
         self.assertEqual(code, A.EXIT_CONFIG, err)
         (self.dir / "admiral.toml").write_text("not toml [")
         self.assertEqual(self.cli("zod", "exit")[0], A.EXIT_CONFIG)
+
+    def test_pierless(self):
+        (self.dir / "admiral.toml").write_text(
+            '[ships.zod]\nhttp = "http://localhost:18080"\npier = { path = "p", port = 18080 }\n'
+            '[ships.nec]\nmnemonic = "ask rain moral onion maximum soldier"\n')
+        for cmd in (["run"], ["exit"], ["dojo", "(add 2 2)"], ["attach"], ["exec", "true"]):
+            code, _, err = self.cli("nec", *cmd)
+            self.assertEqual(code, A.EXIT_CONFIG, cmd)
+            self.assertIn('ship "nec" has no pier', err, cmd)
+        code, out, _ = self.cli("nec")  # status works, and says what it can
+        self.assertEqual(code, 0)
+        self.assertIn("no http", out)
+        self.assertEqual(self.cli("nec", "code")[0], A.EXIT_CONFIG)  # no code, nothing to read it from
+        code, out, _ = self.cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn("nec", out)
 
     def test_down_and_refused(self):
         code, _, err = self.cli("zod", "dojo", "(add 2 2)")

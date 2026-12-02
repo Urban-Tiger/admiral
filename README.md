@@ -47,12 +47,17 @@ setting: you change one by editing the file.
 `./admiral.py configure` lists every key, its type, and whether it is
 required. In short:
 
-- `[ships.<name>]`: `<name>` is the ship's @p without `~`. Requires `http`, a
-  full origin with its scheme, and `pier = { path, port }`. The pier path is
-  absolute or relative to the host root, never `~`. For a local ship it must
-  exist. Optional: `host`, `code`, `master-ticket`, `mnemonic`, `latency`, and
-  in `pier`, `ames`, `loom` and `memo` (omitted, vere decides), plus `local`
-  and `persist` (omitted means false).
+- `[ships.<name>]`: `<name>` is the ship's @p without `~`. Every key is
+  optional. `http` is a full origin with its scheme. `pier = { path, port }`
+  is where the ship runs: the path is absolute or relative to the host root,
+  never `~`, and for a local ship it must exist. Also optional: `host`,
+  `code`, `master-ticket`, `mnemonic`, `latency` (needs a pier), and in
+  `pier`, `ames`, `loom` and `memo` (omitted, vere decides), plus `local` and
+  `persist` (omitted means false).
+- A ship with no `pier` is one admiral doesn't run: it only records the
+  ship's keys and `http` origin, for tooling that reaches the ship over http
+  or through a client. `status`, `code` (when `code` is set) and `open` (with
+  `http` and `code`) work on it. Every other command refuses it with exit 3.
 - `[hosts.<name>]`: optional remote machines, each with `ssh` and an absolute
   `root`. A ship with no `host` runs on this machine.
 - `[[desks]]`: optional, each with a `name` and a `src` directory relative to

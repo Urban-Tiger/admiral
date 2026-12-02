@@ -2,7 +2,8 @@
 # Copy to admiral.toml and edit for your ships. admiral checks the whole file before any
 # command runs and refuses a missing required key, an unknown key or a wrong value.
 
-# [ships.<@p without ~>]: http and pier (with its path and port) are required
+# [ships.<@p without ~>]: every key is optional. A ship with a pier (path and port both
+# required inside it) is one admiral runs; one without is only its keys and http origin.
 [ships.sampel-palnet]
 http = "http://localhost:8080"
 pier = { path = "piers/sampel-palnet", port = 8080 }
@@ -23,6 +24,12 @@ pier = { path = "piers/sampel-palnet", port = 8080 }
 # exclude = { my-desk = ["lib/test.hoon", "tests/"] }  # paths a commit leaves out of
 #                      # that desk on this ship, relative to its src; the sync deletes them
 #                      # from the ship if they are there.
+
+# a ship admiral doesn't run: reached over http or through a client. status checks its
+# http; run, dojo, commit and the rest refuse it.
+# [ships.dozzod-marnec]
+# http = "https://dozzod-marnec.example.com"
+# mnemonic = "word word word word word word"
 
 # a remote machine; a ship on it says host = "box". A ship with no host runs here.
 # [hosts.box]

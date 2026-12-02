@@ -59,7 +59,7 @@ EXIT_CODES = [  # for help and the README
     (0, "ok"),
     (EXIT_FAIL, "failed (anything not below)"),
     (EXIT_USAGE, "usage: a bad command, flag or argument"),
-    (EXIT_CONFIG, "config: the toml is missing, unreadable, or refused"),
+    (EXIT_CONFIG, "config: the toml is missing, unreadable, or refused, or the ship has no pier"),
     (EXIT_DOWN, "the ship's daemon is not running"),
     (EXIT_TIMEOUT, "timeout: the command did not finish in time"),
     (EXIT_REFUSED, "refused: the dojo would not take the line"),
@@ -193,7 +193,9 @@ class PierConfig:
 @dataclass
 class Ship:
     name: str                 # map key: the ship's @p without ~ (the selector matches this)
-    pier: PierConfig          # pier dir + bind port + loom on its box
+    pier: PierConfig | None   # pier dir + bind port + loom on its box; None => a ship admiral
+                              # only knows by its keys and http origin (driven over http or
+                              # through a client), never booted or driven through a dojo
     host: str | None = None   # hosts map key; None => the local machine
     http: str | None = None   # http origin of the ship's web UI, with its scheme
     code: str | None = None   # optional +code; skips the live dojo read
@@ -327,9 +329,11 @@ def latency_error(v: Any) -> str | None:
 
 
 SHIP_KEYS: list[Key] = [
-    Key("pier", "table", "where the pier is and how it boots: { path, port, ... }", required=True),
+    Key("pier", "table", "where the pier is and how it boots: { path, port, ... }. Omit it for "
+        "a ship admiral doesn't run (reached over http or through a client): commands that need "
+        "a pier refuse it"),
     Key("http", "str", "the ship's web origin with its scheme, e.g. http://localhost:8080 or "
-        "https://example.com", required=True, check=_origin),
+        "https://example.com", check=_origin),
     Key("host", "str", "a [hosts.<name>] the ship runs on; omit for this machine"),
     Key("code", "str", "its +code (skips the live dojo read)",
         check=_matches(CODE_RE, 'a +code like "ralnyt-botwyc-batnyt-dozzod"'), secret=True),
@@ -470,27 +474,30 @@ def load_config(file: Path | None = None) -> Config:
             raise ConfigError(f"{where}.latency-port is gone: the port goes in the latency table, "
                               f"{LATENCY_FORM}")
         check_table(where, ship, SHIP_KEYS)
-        pier = check_table(f"{where}.pier", ship["pier"], PIER_KEYS)
+        pier = check_table(f"{where}.pier", ship["pier"], PIER_KEYS) if "pier" in ship else None
         host = ship.get("host")
         if host is not None and host not in hosts:
             raise ConfigError(f'{where}.host "{host}" is not a [hosts.<name>] '
                               f'(have: {", ".join(hosts) or "none"}; omit host for this machine)')
         lat = ship.get("latency")
+        if lat is not None and pier is None:
+            raise ConfigError(f"{where}.latency needs a pier: the proxy fronts the pier's http port")
         if lat is not None and lat["port"] == pier["port"]:
             raise ConfigError(f"{where}.latency.port {lat['port']} is the ship's own http port; "
                               f"the proxy needs a port of its own")
-        if host is None:
+        if host is None and pier is not None:
             d = pier["path"] if os.path.isabs(pier["path"]) else os.path.join(here, pier["path"])
             if not os.path.isdir(d):
                 raise ConfigError(f"{where}.pier.path: no directory at {d}")
         ships.append(Ship(
-            name=sname, host=host, http=ship["http"], code=ship.get("code"),
+            name=sname, host=host, http=ship.get("http"), code=ship.get("code"),
             master_ticket=ship.get("master-ticket"), mnemonic=ship.get("mnemonic"),
             latency=(lat["ms"] or None) if lat else None, latency_port=lat["port"] if lat else None,
             exclude=ship.get("exclude", {}),
             pier=PierConfig(path=pier["path"], port=pier["port"], loom=pier.get("loom"),
                             memo=pier.get("memo"), ames=pier.get("ames"),
-                            local=pier.get("local", False), persist=pier.get("persist", False))))
+                            local=pier.get("local", False), persist=pier.get("persist", False))
+            if pier is not None else None))
 
     # desks: OPTIONAL. A config with no desks is valid — it just can't commit.
     desks_raw = cfg.get("desks", [])
@@ -519,8 +526,19 @@ def load_config(file: Path | None = None) -> Config:
 
 
 # ── resolution helpers ────────────────────────────────────────────────────────
+class NoPierError(RuntimeError):
+    exit_code = EXIT_CONFIG
+
+
+def no_pier(ship: Ship, what: str) -> NoPierError:
+    return NoPierError(f'ship "{ship.name}" has no pier in {CONFIG}; {what} needs one')
+
+
 def pier_rel(ship: Ship) -> str:
-    # the pier path as configured: absolute, or relative to the host root
+    # the pier path as configured: absolute, or relative to the host root. A ship
+    # without a pier never gets here past main's gate; this is the backstop.
+    if ship.pier is None:
+        raise no_pier(ship, "this")
     return ship.pier.path
 
 
@@ -607,12 +625,17 @@ def run_argv(ship: Ship, host: Host) -> list[str]:
 
 def ship_base(ship: Ship) -> str:
     # the base origin of the ship's web UI (the status probe and harness.py target it):
-    # the configured http origin, which the schema requires with its scheme.
+    # the configured http origin, which the schema checks has its scheme.
+    if not ship.http:
+        raise RuntimeError(f'ship "{ship.name}" has no http in {CONFIG}')
     return ship.http.rstrip("/")
 
 
-def web_reachable(ship: Ship) -> bool:
+def web_reachable(ship: Ship) -> bool | None:
     # can we reach the ship's http UI? GET <http>/~/login and accept any non-5xx.
+    # None when the ship has no http origin configured.
+    if not ship.http:
+        return None
     url = ship_base(ship) + "/~/login"
     try:
         resp = urllib.request.urlopen(url, timeout=T_HTTP)
@@ -1329,7 +1352,8 @@ def sig(b: Any, on: bool) -> str:
 
 
 def verdict_color(s: str, on: bool) -> str:
-    return paint(s, {"up": "green", "partial": "yellow"}.get(s, "red"), on)
+    return paint(s, {"up": "green", "remote": "green", "partial": "yellow",
+                     "no http": "gray"}.get(s, "red"), on)
 
 
 def shown_port(p: int | None) -> str:
@@ -1349,7 +1373,7 @@ def _local_mounts(desk: Desk, cfg: Config) -> list[tuple[Ship, str, str]]:
     out = []
     for ship in cfg.ships:
         host = host_for(ship, cfg)
-        if host.ssh:
+        if host.ssh or ship.pier is None:
             continue
         pier = os.path.realpath(os.path.expanduser(pier_dir(ship, host)))
         out.append((ship, pier, os.path.join(pier, desk.name)))
@@ -2022,6 +2046,8 @@ def fetch_code(ship: Ship, cfg: Config, log: Callable[[str], None] | None = None
     # set (no dojo round-trip), else reads it live from the dojo.
     if ship.code:
         return ship.code
+    if ship.pier is None:
+        raise NoPierError(f'ship "{ship.name}" has no code in {CONFIG}, and no pier to read it from')
     out = dojo_one(ship, "+code", cfg, log=log)
     m = re.search(r"[a-z]{6}(-[a-z]{6}){3}", out)
     if not m:
@@ -2062,6 +2088,11 @@ def probe_ship(ship: Ship, cfg: Config, host: Host, probe: bool = False) -> Ship
     # one engine round trip for liveness, one for the pane. The daemon's status is
     # authoritative: it owns the urbit child, so "held" + the holder PID come free —
     # no lsof/pgrep guessing, no stale-lockfile ambiguity.
+    if ship.pier is None:
+        # nothing of ours runs it: all there is to probe is its http origin
+        http = web_reachable(ship)
+        verdict = {True: "remote", False: "unreachable", None: "no http"}[http]
+        return ShipState(ship.name, host.name, False, False, False, False, [], verdict, http=http)
     st = daemon_status(host, ship)
     daemon_up = st is not None
     holders = [st[1]] if st else []
@@ -2144,6 +2175,7 @@ class Cmd:
     examples: list[str] | None = None
     complete: Callable[[Config | None], list[str]] | None = None
     ship: bool = True        # takes a <ship> selector and a loaded config; enrich doesn't
+    pier: bool = True        # refuses a ship with no pier (main checks before running it)
 
 
 @dataclass
@@ -2575,17 +2607,21 @@ def print_status(ships: list[Ship], results: list[ShipState | Exception], cfg: C
     out: list[str] = ["", f"  {paint('config', 'gray', on)} {REPO / CONFIG}", ""]
     for ship, r in zip(ships, results):
         host = host_for(ship, cfg)
-        host_cell = f"{host.name}:{ship.pier.port}"
-        pier = pier_rel(ship)
-        code = "set" if ship.code else "live"
+        host_cell = f"{host.name}:{ship.pier.port}" if ship.pier else host.name
+        pier = pier_rel(ship) if ship.pier else "-"
+        code = "set" if ship.code else ("live" if ship.pier else "-")
         v = r if isinstance(r, ShipState) else None
 
         # pad the PLAIN verdict to width, then color, so ANSI codes never skew it.
         word = v.verdict if v else "error"
         state = verdict_color(word, on) + " " * (statew - len(word))
         ver = ver_cell(v) if v else paint(f"error: {r}", "red", on)
-        signals = (f"daemon {sig(v.daemon, on)}   dojo {sig(v.dojo, on)}   http {sig(v.http, on)}"
-                   if v else "daemon -   dojo -   http -")
+        if v and not ship.pier:
+            signals = f"http {sig(v.http, on)}   {ship.http or 'no origin'}"
+        elif v:
+            signals = f"daemon {sig(v.daemon, on)}   dojo {sig(v.dojo, on)}   http {sig(v.http, on)}"
+        else:
+            signals = "daemon -   dojo -   http -"
 
         out.append(f"  {paint(ship.name, 'bold', on)}{' ' * (namew - len(ship.name))}   {state}   {ver}")
         out.append(f"    {signals}")
@@ -2613,6 +2649,18 @@ def print_detail(ship: Ship, cfg: Config) -> None:
     st = probe_ship(ship, cfg, host, probe=True)
 
     on = is_tty(sys.stdout)
+    if ship.pier is None:
+        return print_rows([
+            ("ship", ship.name),
+            ("pier", "- (none: admiral doesn't run this ship)"),
+            ("http", ship.http or "-"),
+            ("code", ship.code or "-"),
+            ("ticket", "set" if ship.master_ticket else "-"),
+            ("mnemonic", "set" if ship.mnemonic else "-"),
+            ("", ""),
+            ("verdict", verdict_color(st.verdict, on)),
+            ("web", sig(st.http, on)),
+        ])
 
     # the three versions behind the ship: admiral's engine, vere, and the kelvin its
     # base desk is built for (read from the dojo).
@@ -2696,6 +2744,11 @@ def print_detail(ship: Ship, cfg: Config) -> None:
     ]
     if st.misconfigured:
         rows.append(("misconfig", paint(misconfig_brief(ship, st.running_port), "red", on)))
+    print_rows(rows)
+
+
+def print_rows(rows: list[tuple[str, str]]) -> None:
+    # a key/value block; an empty ("", "") row is a blank line
     w = max(len(k) for k, _ in rows)
     for k, v in rows:
         if not k and not v:
@@ -3348,6 +3401,10 @@ def cmd_configure(a: Parsed) -> None:
   pier = {{ path = "piers/marnec-dozzod", port = 8080, persist = true }}
   latency = {{ ms = 1000, port = 8180 }}
 
+  [ships.dozzod-marnec]  {gray("no pier: admiral doesn't run it; status checks its http")}
+  http = "https://dozzod-marnec.example.com"
+  mnemonic = "word word word word word word"
+
   [[desks]]
   name = "my-desk"
   src = "desk"
@@ -3417,7 +3474,7 @@ COMMANDS: list[Cmd] = [
                  "touch it, even to attach.\n\n"
                  "status is the default command: `<ship>` alone is `<ship> status`."),
         examples=[f"{INVOKE} sampel-palnet", f"{INVOKE} status"],
-        run=cmd_status,
+        run=cmd_status, pier=False,
     ),
     Cmd(
         name="dojo", summary="run a dojo command and print what it printed",
@@ -3526,7 +3583,7 @@ COMMANDS: list[Cmd] = [
         details=("Print +code, the password for the ship's web interface. The config's code "
                  "field wins when set (no dojo round trip); otherwise it is read from the dojo."),
         examples=[f"{INVOKE} sampel-palnet code"],
-        run=cmd_code,
+        run=cmd_code, pier=False,
     ),
     Cmd(
         name="open", summary="the ship's web UI in your browser, signed in",
@@ -3539,7 +3596,7 @@ COMMANDS: list[Cmd] = [
                  "The sign-in page is a small html file in the temp dir, private to you; it "
                  "contains the +code, like `code` prints it."),
         examples=[f"{INVOKE} sampel-palnet open", f"{INVOKE} sampel-palnet open /apps/landscape"],
-        run=cmd_open,
+        run=cmd_open, pier=False,
     ),
     Cmd(
         name="run", summary="turn the ship on",
@@ -3799,6 +3856,9 @@ def menu_ships(cfg: Config, gray: Callable[[str], str]) -> str:
         out.append(f"  {hname}")
         w = max(len(s.name) for s in ships)
         for ship in ships:
+            if ship.pier is None:
+                out.append(f"    {ship.name.ljust(w)}  {gray('no pier' + (f', {ship.http}' if ship.http else ''))}")
+                continue
             pier = f"{pier_rel(ship)}:{ship.pier.port}"
             tags = [t for t, on in (("local", ship.pier.local), ("persist", ship.pier.persist)) if on]
             out.append(f"    {ship.name.ljust(w)}  {pier}" + (f"  {gray(', '.join(tags))}" if tags else ""))
@@ -4894,6 +4954,8 @@ def main() -> None:
         raise UsageError(None, f'Unknown subcommand "{subcmd}" ({subs})  —  try: {INVOKE} help')
     cfg = load_config()
     flags, pos = parse_args(cmd, args)
+    if cmd.pier and resolve_ship(selector, cfg).pier is None:
+        raise no_pier(resolve_ship(selector, cfg), f"`{cmd.name}`")
     return cmd.run(Parsed(cmd=cmd, selector=selector, cfg=cfg, flags=flags, pos=pos))
 
 

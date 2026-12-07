@@ -56,8 +56,9 @@ required. In short:
   `persist` (omitted means false).
 - A ship with no `pier` is one admiral doesn't run: it only records the
   ship's keys and `http` origin, for tooling that reaches the ship over http
-  or through a client. `status`, `code` (when `code` is set) and `open` (with
-  `http` and `code`) work on it. Every other command refuses it with exit 3.
+  or through a client. `status`, `code` (when `code` is set), `mnemonic` and
+  `ticket` (which print those keys) and `open` (with `http` and `code`) work
+  on it. Every other command refuses it with exit 3.
 - `[hosts.<name>]`: optional remote machines, each with `ssh` and an absolute
   `root`. A ship with no `host` runs on this machine.
 - `[[desks]]`: optional, each with a `name` and a `src` directory relative to

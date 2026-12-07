@@ -1447,6 +1447,10 @@ class ExitCodes(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("no http", out)
         self.assertEqual(self.cli("nec", "code")[0], A.EXIT_CONFIG)  # no code, nothing to read it from
+        self.assertEqual(self.cli("nec", "mnemonic"), (0, "ask rain moral onion maximum soldier\n", ""))
+        code, _, err = self.cli("nec", "ticket")  # unset: nothing to fall back to
+        self.assertEqual(code, A.EXIT_CONFIG)
+        self.assertIn('ship "nec" has no master-ticket', err)
         code, out, _ = self.cli("status")
         self.assertEqual(code, 0)
         self.assertIn("nec", out)

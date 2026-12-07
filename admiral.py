@@ -2441,6 +2441,21 @@ def cmd_code(a: Parsed) -> None:
     on_ship(a, lambda ship, host, log: fetch_code(ship, a.cfg, log))
 
 
+def config_secret(ship: Ship, key: str, value: str | None) -> str:
+    # a key-material field straight from the config; there is no live source to fall back to
+    if not value:
+        raise ConfigError(f'ship "{ship.name}" has no {key} in {CONFIG}')
+    return value
+
+
+def cmd_mnemonic(a: Parsed) -> None:
+    on_ship(a, lambda ship, host, log: config_secret(ship, "mnemonic", ship.mnemonic))
+
+
+def cmd_ticket(a: Parsed) -> None:
+    on_ship(a, lambda ship, host, log: config_secret(ship, "master-ticket", ship.master_ticket))
+
+
 def login_page(base: str, code: str, path: str) -> str:
     # a page that signs the browser in by itself: a form that POSTs the +code to eyre's
     # own /~/login and submits on load. Eyre sets its session cookie on the ship's
@@ -3586,6 +3601,23 @@ COMMANDS: list[Cmd] = [
         run=cmd_code, pier=False,
     ),
     Cmd(
+        name="mnemonic", summary="print the ship's BIP39 seed phrase",
+        flags=[], positionals=[],
+        details=("Print the config's mnemonic field, the ship's BIP39 seed phrase. It is "
+                 "read from the config only; exits 3 when the field is unset. Key material: "
+                 "mind where the output goes."),
+        examples=[f"{INVOKE} sampel-palnet mnemonic"],
+        run=cmd_mnemonic, pier=False,
+    ),
+    Cmd(
+        name="ticket", summary="print the ship's master ticket",
+        flags=[], positionals=[],
+        details=("Print the config's master-ticket field. It is read from the config only; "
+                 "exits 3 when the field is unset. Key material: mind where the output goes."),
+        examples=[f"{INVOKE} sampel-palnet ticket"],
+        run=cmd_ticket, pier=False,
+    ),
+    Cmd(
         name="open", summary="the ship's web UI in your browser, signed in",
         flags=[], positionals=[Pos("path", False, "the page to land on (default /)")],
         details=("Open the ship's http origin in the default browser and sign in with its "
@@ -3835,7 +3867,7 @@ MENU_GROUPS: list[list[str]] = [
     # the command table, grouped by what you are doing; a command missing from every
     # group lands in a final group of its own so a new one is never silently hidden.
     ["status"],
-    ["run", "exit", "open", "code"],
+    ["run", "exit", "open", "code", "mnemonic", "ticket"],
     ["attach", "dojo", "commit", "commit-pick"],
     ["engine-upgrade", "vere-upgrade", "chop"],
     ["slog", "exec", "capture"],
